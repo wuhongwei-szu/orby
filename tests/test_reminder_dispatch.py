@@ -182,6 +182,26 @@ class ReminderDispatchTests(unittest.TestCase):
             self.assertEqual(reminder_admin.main(),0)
         self.assertTrue(all(i['status']=='missed' for i in json.loads(self.index.read_text())))
 
+    def test_gc_waits_for_dispatcher_before_running_once(self):
+        import reminder_admin
+        original = reminder_admin.state.locked
+        attempts = []
+
+        @contextlib.contextmanager
+        def busy_once(path):
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise reminder_admin.state.StateBusy("concurrent dispatcher")
+            with original(path):
+                yield
+
+        with patch.object(reminder_admin.state, "locked", busy_once), \
+             patch.object(reminder_admin, "maintain", return_value=0) as maintain, \
+             patch.object(sys, "argv", ["reminder_admin.py", "--gc"]):
+            self.assertEqual(reminder_admin.main(), 0)
+        self.assertEqual(attempts, [c.REMINDERS_INDEX, c.REMINDERS_INDEX])
+        maintain.assert_called_once()
+
     def test_due_sweeper_ignores_legacy_and_ended_entries(self):
         self.items[0].pop('dispatch_version');self.items[1]['status']='expired'
         self.index.write_text(json.dumps(self.items))

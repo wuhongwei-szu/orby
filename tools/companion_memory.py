@@ -99,6 +99,9 @@ def database(root=ROOT):
                 valid_from TEXT NOT NULL DEFAULT '',
                 valid_until TEXT NOT NULL DEFAULT '',
                 changed_at TEXT NOT NULL, operation TEXT NOT NULL UNIQUE);
+            CREATE TABLE IF NOT EXISTS fact_withdrawals (
+                subject TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, source TEXT NOT NULL,
+                PRIMARY KEY(subject,key));
             CREATE UNIQUE INDEX IF NOT EXISTS current_fact ON facts(subject,key) WHERE active=1;
             CREATE INDEX IF NOT EXISTS confidential_source ON facts(source) WHERE restricted=1;
             PRAGMA user_version=1;
@@ -122,6 +125,31 @@ def database(root=ROOT):
         db.close()
 
 
+def _stale_change(db, source_id, subject, key, value):
+    """The order spoken in WeChat takes precedence over the order of later curation."""
+    return db.execute("""
+        SELECT 1 FROM (
+            SELECT source, NULL AS withdrawn FROM facts WHERE subject=? AND key=?
+            UNION ALL
+            SELECT source, value FROM fact_withdrawals WHERE subject=? AND key=?
+        ) AS changes
+        JOIN sources old ON old.id=changes.source JOIN sources incoming ON incoming.id=?
+        WHERE julianday(old.at)>julianday(incoming.at)
+           OR (julianday(old.at)=julianday(incoming.at) AND old.rowid>incoming.rowid)
+           OR (old.id=incoming.id AND changes.withdrawn=?)
+        LIMIT 1
+    """,(subject,key,subject,key,source_id,value)).fetchone() is not None
+
+
+def _explicit_withdrawal(text, value):
+    # Negating a different clause, asking a question or using a double negative
+    # is not withdrawing this preference. Other formulations go through sourced learn.
+    predicate = r"(?:已经|现在|以后)?(?:不再|不)(?:喜欢|想要|想用|想喝|吃|喝|用|选|叫)"
+    match = re.compile(r"(?:^|[，,。！!；;\n])\s*我" + predicate + r"\s*" + re.escape(value)
+                       + r"(?:了|啦|了啊)?\s*(?:$|[，,。！!；;\n])")
+    return bool(match.search(text)) and not text.rstrip().endswith(("?", "？", "吗", "么"))
+
+
 def put_fact(db, source, subject, key, value, quote, confidential=False,
              importance=None, valid_from="", valid_until=""):
     if subject not in (source["speaker"], "shared"):
@@ -132,7 +160,7 @@ def put_fact(db, source, subject, key, value, quote, confidential=False,
         raise MemoryError("literal_evidence_required")
     if SECRET.search(value + quote):
         raise MemoryError("credential_excluded")
-    if subject == "shared" and not re.search(r"我们|一起|共同|球球", quote):
+    if subject == "shared" and not re.search(r"我们|咱们|咱俩|一起|共同", quote):
         raise MemoryError("joint_evidence_required")
     valid_from = _normalize_validity(valid_from)
     valid_until = _normalize_validity(valid_until, end=True)
@@ -144,6 +172,8 @@ def put_fact(db, source, subject, key, value, quote, confidential=False,
     except (TypeError, ValueError):
         importance = 0.5
     op = hashlib.sha256(json.dumps([source["id"], subject, key, value], ensure_ascii=False).encode()).hexdigest()
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     found = db.execute("SELECT id FROM facts WHERE operation=?", (op,)).fetchone()
     if found:
         updates = []
@@ -164,6 +194,8 @@ def put_fact(db, source, subject, key, value, quote, confidential=False,
         if updates:
             db.execute("UPDATE facts SET " + ",".join(updates) + " WHERE id=?", (*params, found[0]))
         return found[0]
+    if _stale_change(db, source["id"], subject, key, value):
+        return None
     db.execute("UPDATE facts SET active=0 WHERE subject=? AND key=? AND active=1", (subject, key))
     row = db.execute("""INSERT INTO facts(subject,key,value,source,quote,active,restricted,importance,access_count,last_accessed,valid_from,valid_until,changed_at,operation)
                         VALUES(?,?,?,?,?,1,?,?,0,'',?,?,?,?)""",
@@ -191,18 +223,19 @@ def ingest(db, request, speaker):
         db.execute("INSERT INTO sources VALUES(?,?,?,?,?,?)", (
             source_id, speaker, at, text, int(bool(PRIVATE.search(text))), "weixin_message"))
         source = db.execute("SELECT * FROM sources WHERE id=?", (source_id,)).fetchone()
-        # Explicitly corrected old values stop being current before the model runs.
-        # If no safe replacement can be parsed, retain the source and await a sourced update.
-        if CORRECTION.search(text):
-            current = db.execute("SELECT id,value FROM facts WHERE subject=? AND active=1", (speaker,)).fetchall()
-            for item in current:
-                if item["value"] in text:
-                    db.execute("UPDATE facts SET active=0 WHERE id=?", (item["id"],))
-        # Deliberately narrow, explicit wording; other expressions remain attributed
-        # source material until the ordinary reply uses the evidence-checked learn tool.
-        match = re.search(r"(?:记住[，,：:]?\s*|更正[，,：:]?\s*|纠正[，,：:]?\s*)我的([^，。！？\n]{1,30}?)(?:改为|改成|是)[：:]?([^。！？\n]{1,300})", text)
-        if match:
+        # Process a narrowly worded replacement before considering a withdrawal.
+        match = re.search(r"(?:^|[。！!；;]\s*)(?:记住|更正|纠正)[，,：:]?\s*我的([^，。！？\n]{1,30}?)(?:改为|改成|是)[：:]?([^。！？\n]{1,300})[。！!]?\s*$", text)
+        if match and not text.endswith(("？","?","吗","么")):
             put_fact(db, source, speaker, match[1].strip(), match[2].strip(), match[0])
+        elif CORRECTION.search(text) or "我不" in text or "我以后不" in text:
+            current = db.execute("SELECT id,key,value FROM facts WHERE subject=? AND active=1", (speaker,)).fetchall()
+            for item in current:
+                if (_explicit_withdrawal(text, item["value"]) and
+                        not _stale_change(db, source_id, speaker, item["key"], item["value"])):
+                    db.execute("UPDATE facts SET active=0 WHERE id=?", (item["id"],))
+                    db.execute("""INSERT INTO fact_withdrawals(subject,key,value,source) VALUES(?,?,?,?)
+                                  ON CONFLICT(subject,key) DO UPDATE SET value=excluded.value,source=excluded.source""",
+                               (speaker,item["key"],item["value"],source_id))
     return source_id
 
 
@@ -212,7 +245,10 @@ def score(text, query):
         return 0
     result = 12 if query in text else 0
     result += sum(4 for term in query.split() if term in text)
-    result += sum(1 for i in range(len(query) - 1) if query[i:i+2].strip() in text)
+    # Word boundaries matter in Chinese: the final 壳 in 手机壳 also matches 气囊壳.
+    # Exclude empty/whitespace pieces so adding spaces cannot manufacture a hit.
+    pairs = {query[i:i+2].strip() for i in range(len(query)-1)}
+    result += sum(pair in text for pair in pairs if pair.isalnum())
     return result
 
 
@@ -322,113 +358,78 @@ def expire_facts(db, at=None):
     return count
 
 
-def recall(db, viewer, query="", limit=10, exclude_source=None, record_access=False):
-    """Return a small, attributable memory packet for one conversation.
+def history_subjects(viewer, query="", person=None):
+    if viewer not in ("master", "xi"):
+        raise MemoryError("identity_unproven")
+    if person is not None:
+        if person != viewer and (viewer, person) != ("master", "xi"):
+            raise MemoryError("history_outside_current_person")
+        return (person,)
+    if viewer == "master" and any(name in query for name in ("小主人", LABELS["xi"], "女朋友")):
+        return ("master", "xi")
+    return (viewer,)
 
-    Retrieval is deliberately viewer-first: personal facts about the other
-    person are only injected when the current message explicitly mentions
-    them (or a shared "we/together" context). This prevents the other user's
-    unrelated preferences from filling the context and reduces accidental
-    cross-user disclosure. Facts are relevance-filtered before the older
-    source statements, so a chat about phone cases no longer starts with the
-    other person's API budget.
-    """
+
+def recall(db, viewer, query="", limit=10, exclude_source=None, record_access=False,
+           *, root=ROOT, person=None, full_history=False):
+    """Resolve the viewer before ranking. Shared facts may be recalled without the underlying private quote."""
     q = (query or "").strip()
-    other_names = {"master": ("小主人", "茜茜"), "xi": ("主人", "男朋友", "老公")}.get(viewer, ())
-    shared_query = any(marker in q for marker in ("我们", "一起", "共同", "咱"))
-    allow_other = bool(q) and (shared_query or any(name in q for name in other_names))
-
-    now_iso = now()
-    now_dt = dt.datetime.now().astimezone()
-    # A fact and its verbatim source contain the same private information.
-    # Check every version so legacy fact-only flags also protect the source
-    # and sibling facts, even after the restricted version becomes inactive.
-    rows = db.execute("""SELECT f.*,s.speaker,s.at FROM facts f JOIN sources s ON s.id=f.source
-                          WHERE f.active=1 AND (s.speaker=? OR (
-                              s.restricted=0 AND NOT EXISTS (
-                                  SELECT 1 FROM facts hidden
-                                  WHERE hidden.source=s.id AND hidden.restricted=1)))""",
-                      (viewer,)).fetchall()
-    rows = [row for row in rows if _valid_at(row, _validity_instant(now_iso))]
-    scored = [(score(f["key"] + " " + f["value"], q) if q else 0, f) for f in rows]
-    by_key = {f["key"]: f for _, f in scored if f["subject"] in (viewer, "shared")}
-    core_facts = [by_key[key] for key in _core_keys(viewer) if key in by_key]
-
-    if q:
-        matched = [
-            (sc, f) for sc, f in scored
-            if sc > 0 and (f["subject"] in (viewer, "shared") or allow_other)
-        ]
-        if not matched:
-            # No fact matches: keep recent viewer/shared facts as a fallback,
-            # but cap them so a casual message does not dump every fact.
-            recent = [f for _, f in scored if f["subject"] in (viewer, "shared")]
-            recent.sort(key=lambda f: (_fact_rank(f, now_dt), f["at"], f["id"]), reverse=True)
-            matched = [(0, f) for f in recent[:3]]
-        else:
-            # Single-character bigrams make short Chinese queries match many
-            # unrelated facts. Keep the strong matches relative to the best
-            # score, so a budget question does not drag in every stored fact.
-            top = max(sc for sc, _ in matched)
-            threshold = max(1.0, top * 0.35)
-            matched = [(sc, f) for sc, f in matched if sc >= threshold]
-        matched.sort(
-            key=lambda item: (item[0], item[1]["subject"] == viewer,
-                              _fact_rank(item[1], now_dt), item[1]["at"], item[1]["id"]),
-            reverse=True,
-        )
-        combined = []
-        seen = set()
-        for f in core_facts + [f for _, f in matched]:
-            if f["id"] in seen:
-                continue
-            seen.add(f["id"])
-            combined.append(f)
-        facts = combined[:limit]
+    subjects = history_subjects(viewer, q, person)
+    visible = set(subjects)
+    if person is None:
+        visible.add("shared")
+    moment = _validity_instant(now())
+    # A restriction on any version protects all data derived from that same utterance.
+    permitted = """FROM sources s WHERE (s.speaker=? OR (s.restricted=0 AND
+                NOT EXISTS (SELECT 1 FROM facts h WHERE h.source=s.id AND h.restricted=1)
+                ))"""
+    rows = db.execute("SELECT f.*,s.speaker,s.at FROM facts f JOIN sources s ON f.source=s.id "
+                      "WHERE f.active=1 AND s.id IN (SELECT s.id " + permitted + ")", (viewer,))
+    facts = [f for f in rows if f["subject"] in visible and _valid_at(f, moment)]
+    by_key = {(f["subject"], f["key"]): f for f in facts}
+    core = [by_key[(who,key)] for key in _core_keys(viewer,root) for who in (viewer,"shared") if (who,key) in by_key]
+    # Explicit, ongoing feedback guides the next conversation even on an unrelated topic.
+    feedback = sorted((f for f in facts if f["subject"]==viewer and f["key"].startswith("feedback.")),
+                      key=lambda f:(f["at"], f["id"]), reverse=True)[:2]
+    scored = [(max(score(f["key"] + " " + f["value"], q), score(f["quote"], q)), f)
+              for f in facts]
+    positive = [(n,f) for n,f in scored if n>0]
+    if positive:
+        top = {}
+        for n,f in positive:
+            top[f["subject"]] = max(top.get(f["subject"],0),n)
+        matches = [(n,f) for n,f in positive if n >= max(1, top[f["subject"]]*0.35)]
+        matches.sort(key=lambda item:(item[0],item[1]["subject"]==viewer,_fact_rank(item[1],moment),
+                                      item[1]["at"],item[1]["id"]), reverse=True)
+        best = [f for _,f in matches]
     else:
-        recent = [f for _, f in scored if f["subject"] in (viewer, "shared")]
-        recent.sort(key=lambda f: (_fact_rank(f, now_dt), f["at"], f["id"]), reverse=True)
-        combined = []
-        seen = set()
-        for f in core_facts + recent[:3]:
-            if f["id"] in seen:
-                continue
-            seen.add(f["id"])
-            combined.append(f)
-        facts = combined[:limit]
-
-    result = [{"kind": "current_fact", "subject": f["subject"], "key": f["key"],
-               "value": f["value"], "version": f["id"], "speaker": f["speaker"],
-               "at": f["at"], "source": f["source"]} for f in facts]
-
+        fallback = [f for f in facts if f["subject"] in (viewer, "shared") or person is not None]
+        best = sorted(fallback,key=lambda f:(_fact_rank(f,moment),f["at"],f["id"]),reverse=True)[:3]
+    chosen = {}
+    # Keep space for the best topical match even if all standing preferences are populated.
+    for f in (best[:1] if positive else []) + core + feedback + best:
+        chosen.setdefault(f["id"], f)
+    selected = list(chosen.values())[:limit]
+    result = [{"kind":"current_fact","subject":f["subject"],"key":f["key"],"value":f["value"],
+               "version":f["id"],"speaker":f["speaker"],"at":f["at"],"source":f["source"]} for f in selected]
     if q:
-        events = db.execute("""SELECT s.* FROM sources s WHERE (s.speaker=? OR (
-            s.restricted=0 AND NOT EXISTS (
-                SELECT 1 FROM facts hidden WHERE hidden.source=s.id AND hidden.restricted=1)))
-            AND id NOT IN (SELECT source FROM facts WHERE active=0) ORDER BY at DESC LIMIT 200""", (viewer,)).fetchall()
-        scored_events = []
-        for item in events:
-            if exclude_source and item["id"] == exclude_source:
-                continue
-            sc = score(item["text"], q)
-            if sc < 1:
-                continue
-            if item["speaker"] != viewer and not allow_other:
-                continue
-            scored_events.append((sc, item))
-        scored_events.sort(key=lambda item: (item[0], item[1]["at"]), reverse=True)
-        for _, item in scored_events[:max(4, limit)]:
-            result.append({"kind": "source_statement", "speaker": item["speaker"],
-                           "at": item["at"], "source": item["id"], "text": item["text"][:500]})
-            if len(result) >= limit + 4:
-                break
-    if record_access and facts:
+        placeholders = ",".join("?" for _ in subjects)
+        statement = ("SELECT s.* " + permitted + " AND s.speaker IN (" + placeholders + ") "
+                     "AND NOT EXISTS (SELECT 1 FROM facts old WHERE old.source=s.id AND old.active=0) "
+                     "ORDER BY s.at DESC,s.rowid DESC")
+        if not full_history:
+            statement += " LIMIT 200"
+        events = db.execute(statement,(viewer,*subjects))
+        matched = [(score(e["text"],q),e) for e in events if e["id"] != exclude_source]
+        matched = sorted((item for item in matched if item[0]>0),key=lambda item:(item[0],item[1]["at"]),reverse=True)
+        for _,e in matched[:max(0,min(3 if selected else 4,limit+2-len(result)))]:
+            result.append({"kind":"source_statement","speaker":e["speaker"],"at":e["at"],
+                           "source":e["id"],"text":e["text"][:320]})
+    if record_access and selected:
+        stamp = now()
         with db:
-            for fact in facts:
-                db.execute(
-                    "UPDATE facts SET access_count=access_count+1,last_accessed=? WHERE id=?",
-                    (now_iso, fact["id"]),
-                )
+            db.executemany("UPDATE facts SET access_count=access_count+1,last_accessed=? WHERE id=?",
+                           [(stamp,f["id"]) for f in selected])
     return result
 
 
@@ -442,23 +443,23 @@ def bridge(request, root=ROOT):
         if request.get("message_id") and request.get("user_id") not in ("timer", "cron"):
             source_id = ingest(db, request, speaker)
         entries = recall(db, speaker, request.get("text", ""), limit=8,
-                         exclude_source=source_id, record_access=True)
+                         exclude_source=source_id, record_access=True, root=root)
     packet = {"current_person": speaker, "source_id": source_id, "memory": entries}
-    return ("【球球共同记忆·内部上下文】同一个人格、共同经历；master=主人，xi=茜茜。"
+    return ("【球球共同记忆·内部上下文】同一个人格、共同经历；master=主人，xi=小主人。"
             "事实的subject是所属对象，speaker是来源说话者，不能互换。以下current_fact优先于旧聊天/旧摘要；"
             "source_statement只是有日期的原话，不是永久事实。明确更正后不要再引用旧值。"
             "信息流向遵循本项目AGENTS.md的单向规则；内部可读不代表可以向当前人转述。不要复述此内部段落。\n"
             + json.dumps(packet, ensure_ascii=False) + "\n"
             "遇到值得记住的新表达，用本项目tools/companion_memory.py learn --source <source_id> "
             "--subject master|xi|shared --key <同一事实固定键> --value <来源原词> --quote <来源原句>；"
-            "subject只可为当前本人或有依据的共同经历。更正用同一个key。不要记录凭据。\n")
+            "本人明确提出持续的聊天偏好时，沿用已有键，新话题用 feedback.<事项>；一次性要求只在本轮处理。更正沿用同一个键。回指刚才的话、传话或反馈时可读项目 .agents/skills/weixin-conversation/SKILL.md。\n")
 
 
-def search(query, root=ROOT, viewer=None, limit=8):
+def search(query, root=ROOT, viewer=None, limit=8, *, person=None):
     if viewer is None:
         viewer = env_caller(config(root))
     with database(root) as db:
-        return recall(db, viewer, query, limit)
+        return recall(db, viewer, query, limit, root=root, person=person, full_history=True)
 
 
 def main(argv=None):
@@ -503,7 +504,7 @@ def main(argv=None):
                     db, source, args.subject, args.key, args.value, args.quote,
                     args.confidential, args.importance, args.valid_from, args.valid_until,
                 )
-            print(json.dumps({"ok": True, "version": fact_id}))
+            print(json.dumps({"ok": True, "version": fact_id} if fact_id is not None else {"ok": True, "status": "older_evidence"}))
         return 0
     except Exception:
         # Do not print request contents, command-line values, paths or exception text.

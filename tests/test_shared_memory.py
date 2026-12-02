@@ -53,14 +53,10 @@ class SharedMemoryTests(unittest.TestCase):
         self.assertEqual({(f["subject"], f["value"]) for f in xi_facts if f["kind"]=="current_fact"},
                          {("xi","乌龙茶")})
         self.assertEqual(xi_facts[0]["subject"], "xi")
-        # Cross-person facts are available when the query explicitly mentions
-        # the other person, or uses a shared "we/together" context.
-        cross = m.search("茜茜喜欢什么饮料", self.root, "master")
-        self.assertIn(("xi","乌龙茶"),
-                      {(f["subject"], f["value"]) for f in cross if f["kind"]=="current_fact"})
+        cross = m.search("小主人饮料偏好", self.root, "master")
+        self.assertIn(("xi","乌龙茶"), {(f["subject"],f["value"]) for f in cross if f["kind"]=="current_fact"})
         shared = m.search("我们的饮料偏好", self.root, "xi")
-        self.assertIn(("master","红茶"),
-                      {(f["subject"], f["value"]) for f in shared if f["kind"]=="current_fact"})
+        self.assertNotIn("红茶", json.dumps(shared,ensure_ascii=False))
 
     def test_joint_experience_visible_in_both_entrances(self):
         self.add("master", "我们一起去看了海", "一起出游", "看了海", "shared")
@@ -252,7 +248,7 @@ class SharedMemoryTests(unittest.TestCase):
         self.add("xi","我喜欢红茶","饮料","红茶")
         self.add("xi","我喜欢绿茶","饮料","绿茶",msg="2")
         self.assertFalse(search.legacy("红茶","master",self.root))
-        self.assertEqual(search.legacy("看海","master",self.root)[0]["subject"],"xi")
+        self.assertEqual(search.legacy("看海","master",self.root, person="xi")[0]["subject"],"xi")
 
 
 if __name__=="__main__":unittest.main(verbosity=2)

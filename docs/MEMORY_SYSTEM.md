@@ -117,3 +117,11 @@ partner. Shared storage and retrieval do not authorize disclosure. Existing
 restricted-source filtering remains a separate conservative storage mechanism;
 the prompt policy is not a filesystem access-control boundary. Explicitly deleted
 history must not be restored by consolidation or historical backfill.
+
+## WeChat conversation recall
+
+The project skill in `.agents/skills/weixin-conversation/SKILL.md` handles references to earlier bubbles, relay follow-ups and feedback about future replies. `tools/memory_search.py --recent` reads the current speaker's turns. Add `--role assistant` to look up what the companion said. Keyword search covers current and monthly archives and labels raw dialogue and generated replies. The owner can explicitly select `--person xi`.
+
+The live turn and the nightly curator use the same versioned fact store. A durable preference about conversation can use a `feedback.` key. Its value must occur in the original speaker's words. Updates preserve source order, so delayed curation cannot overwrite a later correction or revive a withdrawn preference. The retriever can carry up to two current feedback items for the speaker across topics.
+
+The skill uses the [Agent Skills format](https://agentskills.io/specification). The update strategy adapts [LangMem’s practice of reconciling new evidence with an existing memory](https://github.com/langchain-ai/langmem/blob/main/src/langmem/knowledge/extraction.py) to the local SQLite store. The WeChat workflow uses the existing channel’s sender identity and distinguishes the sender’s words from their quoted message, as represented in the [Tencent WeChat protocol](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md).

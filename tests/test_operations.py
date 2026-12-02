@@ -145,6 +145,9 @@ class BackupTests(unittest.TestCase):
                 release.mkdir(parents=True)
                 (bot / 'tools' / 'helper.py.bak-20260101').write_bytes(b'old helper')
                 (bot / 'memory' / 'index.json.bak-20260101-1515').write_bytes(b'old index')
+                skill = bot / '.agents' / 'skills' / 'weixin-conversation' / 'SKILL.md'
+                skill.parent.mkdir(parents=True)
+                skill.write_bytes(b'conversation skill')
                 (bot / 'memory' / 'current.bak').write_bytes(b'fixed recovery mirror')
                 bridge = b'active fixture bridge'
                 digest = hashlib.sha256(bridge).hexdigest()
@@ -160,6 +163,13 @@ class BackupTests(unittest.TestCase):
                 timers = cc / 'timers' / 'jobs.json'; timers.parent.mkdir()
                 timer_bytes = b'{"timers":[{"id":"fixture-pending","status":"pending"}]}'
                 timers.write_bytes(timer_bytes)
+                sessions = cc / 'sessions'
+                sessions.mkdir(exist_ok=True)
+                (sessions / 'chat.json.bak-style-20260101-1400').write_bytes(b'old version')
+                (sessions / 'chat.before-change-20260101.json').write_bytes(b'old version')
+                (sessions / 'chat.json.bak').write_bytes(b'fixed mirror')
+                (sessions / 'legacy-backup').mkdir()
+                (sessions / 'legacy-backup' / 'chat.json').write_bytes(b'retired copy')
                 voice = bot / '.cc-connect' / 'attachments' / 'weixin' / 'voice.silk'
                 voice.parent.mkdir(parents=True)
                 voice_bytes = b'\x02#!SILK_V3\ncomplete offline recording fixture\0\xff'
@@ -197,9 +207,13 @@ function Copy-Item {
                     self.assertNotIn('fixture-obsolete', versions)
                     self.assertNotIn('bot/tools/helper.py.bak-20260101', entries)
                     self.assertNotIn('bot/memory/index.json.bak-20260101-1515', entries)
+                    self.assertEqual(archive.read(entries['bot/.agents/skills/weixin-conversation/SKILL.md']), b'conversation skill')
                     self.assertEqual(archive.read(entries['bot/memory/current.bak']), b'fixed recovery mirror')
                     self.assertIn('cc-connect/timers/jobs.json', entries)
                     self.assertEqual(archive.read(entries['cc-connect/timers/jobs.json']), timer_bytes)
+                    self.assertEqual(archive.read(entries['cc-connect/sessions/chat.json.bak']), b'fixed mirror')
+                    for old in ('chat.json.bak-style-20260101-1400', 'chat.before-change-20260101.json', 'legacy-backup/chat.json'):
+                        self.assertNotIn('cc-connect/sessions/' + old, entries)
                     original = 'bot/.cc-connect/attachments/weixin/voice.silk'
                     if full:
                         self.assertIn(original, entries)

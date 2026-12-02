@@ -12,6 +12,8 @@ Usage:
     python -X utf8 tools/reminder_admin.py --gc
 """
 import argparse
+import contextlib
+import time
 import datetime
 import json
 import os
@@ -65,10 +67,24 @@ def main():
     args = parser.parse_args()
 
     try:
-        with state.locked(c.REMINDERS_INDEX):
+        with contextlib.ExitStack() as lock:
+            # GC and the minute dispatcher run on the same tick. Wait only for
+            # acquisition, before reading or modifying the index.
+            deadline = time.monotonic() + (5.0 if args.gc else 0.0)
+            while True:
+                try:
+                    lock.enter_context(state.locked(c.REMINDERS_INDEX))
+                    break
+                except state.StateBusy:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.1)
             return maintain(args, parser)
+    except state.StateBusy:
+        print('提醒索引正在由另一项任务使用。', file=sys.stderr)
+        return 1
     except (state.StateError, OSError, ValueError):
-        print('提醒状态无法读取或正在修改；本次未变更，请稍后核对。', file=sys.stderr)
+        print('提醒索引读取或写入失败。', file=sys.stderr)
         return 1
 
 

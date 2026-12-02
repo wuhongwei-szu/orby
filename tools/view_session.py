@@ -77,7 +77,18 @@ def main():
     parser.add_argument("--id", help="指定内部 session id（默认取最近活跃）")
     args = parser.parse_args()
 
+    if os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_PLATFORM_ACCOUNT"):
+        import companion_memory as memory
+        try:
+            viewer = memory.env_caller(memory.config())
+            memory.history_subjects(viewer, person=args.target)
+        except memory.MemoryError:
+            print("当前会话不能读取该对象的聊天。", file=sys.stderr)
+            return 2
     ids, data = resolve_ids(args.target)
+    if args.id and args.id not in ids:
+        print("指定会话不属于这个联系人。", file=sys.stderr)
+        return 2
     if args.id:
         sid = args.id
     elif ids:

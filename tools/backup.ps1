@@ -77,6 +77,12 @@ try {
         }
     }
     Copy-Safe (Join-Path $BotRoot "config") $botDir
+    $chatSkill = Join-Path $BotRoot ".agents\skills\weixin-conversation\SKILL.md"
+    if (Test-Path -LiteralPath $chatSkill -PathType Leaf) {
+        $skillDir = Join-Path $botDir ".agents\skills\weixin-conversation"
+        $null = [IO.Directory]::CreateDirectory($skillDir)
+        Copy-Safe $chatSkill $skillDir
+    }
     Copy-Safe (Join-Path $BotRoot "bin\codex.exe") $binDir
 
     if ($isFull) {
@@ -120,9 +126,20 @@ try {
 
     # cc-connect config, schedules, sessions, launchers.
     Copy-Safe (Join-Path $CcDataDir "config.toml") $ccDir
-    Copy-Safe (Join-Path $CcDataDir "crons") $ccDir
-    Copy-Safe (Join-Path $CcDataDir "sessions") $ccDir
-    Copy-Safe (Join-Path $CcDataDir "timers") $ccDir
+    foreach ($name in @("crons", "sessions", "timers")) {
+        $source = Join-Path $CcDataDir $name
+        if (-not (Test-Path -LiteralPath $source -PathType Container)) { continue }
+        $target = Join-Path $ccDir $name
+        $null = [IO.Directory]::CreateDirectory($target)
+        foreach ($file in (Get-ChildItem -LiteralPath $source -Force -File -Recurse)) {
+            $relative = $file.FullName.Substring($source.Length + 1).Replace('\', '/')
+            if ($name -eq "sessions" -and $relative.StartsWith('legacy-backup/', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($file.Name -match '\.json\.bak-(?:[a-z0-9_-]*-)?\d{8}($|[-.])|\.before-[^/]+-\d{8}(?:[-.][^/]*)?\.json$') { continue }
+            $out = Join-Path $target $relative
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($out))
+            Copy-Safe $file.FullName $out
+        }
+    }
     Copy-Safe (Join-Path $CcDataDir "start_cc.bat") $ccDir
     Copy-Safe (Join-Path $CcDataDir "start_cc_hidden.vbs") $ccDir
 
