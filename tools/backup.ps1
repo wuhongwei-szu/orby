@@ -68,8 +68,14 @@ try {
     }
     $binDir = Join-Path $botDir "bin"
     New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-    Copy-Safe (Join-Path $BotRoot "memory") $botDir
-    Copy-Safe (Join-Path $BotRoot "tools") $botDir
+    foreach ($tree in @("memory", "tools")) {
+        $treeDest = Join-Path $botDir $tree
+        $null = [IO.Directory]::CreateDirectory($treeDest)
+        foreach ($child in (Get-ChildItem -LiteralPath (Join-Path $BotRoot $tree) -Force)) {
+            if (-not $child.PSIsContainer -and $child.Name -match '\.(py|json)\.bak-\d{8}($|[-.])') { continue }
+            Copy-Safe $child.FullName $treeDest
+        }
+    }
     Copy-Safe (Join-Path $BotRoot "config") $botDir
     Copy-Safe (Join-Path $BotRoot "bin\codex.exe") $binDir
 
@@ -124,9 +130,30 @@ try {
     $versions = @()
     $versions += "Backup mode: " + $mode
     $versions += "Bot root: " + $BotRoot
-    $cc = Join-Path $env:APPDATA "npm\node_modules\cc-connect\bin\cc-connect.exe"
-    if (Test-Path -LiteralPath $cc) {
-        $versions += (& $cc --version 2>&1 | Out-String).Trim()
+    $bridge = if ($isFull) { Join-Path $binDir "cc-connect.exe" } else { Join-Path $BotRoot "bin\cc-connect.exe" }
+    if (Test-Path -LiteralPath $bridge -PathType Leaf) {
+        $hashAlgorithm = [Security.Cryptography.SHA256]::Create()
+        $binary = [IO.File]::OpenRead($bridge)
+        try {
+            $digest = [BitConverter]::ToString($hashAlgorithm.ComputeHash($binary)).Replace("-", "").ToLowerInvariant()
+        } finally { $binary.Dispose(); $hashAlgorithm.Dispose() }
+        $versions += "Bridge SHA256: $digest"
+        $manifestRoot = if ($isFull) { $botDir } else { $BotRoot }
+        $releases = Join-Path $manifestRoot "maintenance\releases"
+        if (Test-Path -LiteralPath $releases -PathType Container) {
+            foreach ($manifest in (Get-ChildItem -LiteralPath $releases -File -Recurse -Filter "release.json")) {
+                try { $release = Get-Content -Raw -Encoding UTF8 -LiteralPath $manifest.FullName | ConvertFrom-Json -ErrorAction Stop }
+                catch { continue }
+                $recorded = @($release.newHash, $release.binary_sha256, $release.files_sha256.'bin/cc-connect.exe')
+                if ($release.version -and $digest -in $recorded) {
+                    $versions += "Bridge version: $($release.version)"
+                    break
+                }
+            }
+        }
+    } else {
+        $cc = Join-Path $env:APPDATA "npm\node_modules\cc-connect\bin\cc-connect.exe"
+        if (Test-Path -LiteralPath $cc) { $versions += "npm bridge: " + (& $cc --version 2>&1 | Out-String).Trim() }
     }
     $pkg = Get-AppxPackage -Name "OpenAI.Codex" -ErrorAction SilentlyContinue
     if ($pkg) {

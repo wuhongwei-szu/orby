@@ -83,6 +83,9 @@ binary and maintenance sources. The default per destination is up to seven
 light archives and one full archive. Older `cc-weixin-backup-*.zip` files
 share the full-archive limit. A full backup is rotated only after its
 replacement passes a content comparison against the staged files.
+`VERSIONS.txt` records the SHA-256 of the bridge and the version from a
+release manifest with the same digest. A full backup hashes the executable
+in its staging directory, so its recorded identity follows the archived bytes.
 
 Use `backup.ps1 -Full` for a manual full backup. `-DailyKeepCount` and
 `-FullKeepCount` set the caps. The existing age limits still apply.
@@ -90,7 +93,8 @@ Use `backup.ps1 -Full` for a manual full backup. `-DailyKeepCount` and
 and release manifests in Git. Use a temporary rollback executable during
 an upgrade and retire it once the new deployment and its full archive are
 verified. The backup tool omits retired `cc-connect.before.exe` and
-`cc-connect.previous.exe` files from the maintenance tree.
+`cc-connect.previous.exe` files from the maintenance tree, and dated
+script and JSON rollback copies at the top of the tools and memory directories.
 
 ### Maintained WeChat receiver
 

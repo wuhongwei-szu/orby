@@ -1,5 +1,6 @@
 import contextlib
 import datetime
+import hashlib
 import importlib.util
 import io
 import json
@@ -142,11 +143,20 @@ class BackupTests(unittest.TestCase):
                 (cc / 'config.toml').write_text('fixture=true')
                 release = bot / 'maintenance' / 'releases' / 'fixture'
                 release.mkdir(parents=True)
-                (release / 'release.json').write_text('{}')
+                (bot / 'tools' / 'helper.py.bak-20260101').write_bytes(b'old helper')
+                (bot / 'memory' / 'index.json.bak-20260101-1515').write_bytes(b'old index')
+                (bot / 'memory' / 'current.bak').write_bytes(b'fixed recovery mirror')
+                bridge = b'active fixture bridge'
+                digest = hashlib.sha256(bridge).hexdigest()
+                hash_key = 'newHash' if full else 'binary_sha256'
+                (release / 'release.json').write_text(json.dumps({'version': 'fixture-active', hash_key: digest}))
+                unrelated = release.parent / 'different-build'
+                unrelated.mkdir()
+                (unrelated / 'release.json').write_text(json.dumps({'version': 'fixture-obsolete', 'newHash': '0' * 64}))
                 for retired in ('cc-connect.before.exe', 'cc-connect.previous.exe'):
                     (release / retired).write_bytes(b'retired bridge')
                 (bot / 'bin').mkdir()
-                (bot / 'bin' / 'cc-connect.exe').write_bytes(b'active fixture bridge')
+                (bot / 'bin' / 'cc-connect.exe').write_bytes(bridge)
                 timers = cc / 'timers' / 'jobs.json'; timers.parent.mkdir()
                 timer_bytes = b'{"timers":[{"id":"fixture-pending","status":"pending"}]}'
                 timers.write_bytes(timer_bytes)
@@ -181,6 +191,13 @@ function Copy-Item {
                 with zipfile.ZipFile(archives[0]) as archive:
                     self.assertIsNone(archive.testzip())
                     entries = {name.replace(chr(92), '/'): name for name in archive.namelist()}
+                    versions = archive.read(entries['VERSIONS.txt']).decode('utf-8-sig')
+                    self.assertIn('Bridge SHA256: ' + digest, versions)
+                    self.assertIn('Bridge version: fixture-active', versions)
+                    self.assertNotIn('fixture-obsolete', versions)
+                    self.assertNotIn('bot/tools/helper.py.bak-20260101', entries)
+                    self.assertNotIn('bot/memory/index.json.bak-20260101-1515', entries)
+                    self.assertEqual(archive.read(entries['bot/memory/current.bak']), b'fixed recovery mirror')
                     self.assertIn('cc-connect/timers/jobs.json', entries)
                     self.assertEqual(archive.read(entries['cc-connect/timers/jobs.json']), timer_bytes)
                     original = 'bot/.cc-connect/attachments/weixin/voice.silk'
@@ -266,7 +283,7 @@ function Copy-Item {
 function Get-AppxPackage { }
 function Copy-Item {
  param([string]$LiteralPath, [string]$Destination, [switch]$Recurse, [switch]$Force, [string]$ErrorAction)
- if ((Split-Path -Leaf $LiteralPath) -eq 'memory') { throw 'simulated locked memory' }
+ if ((Split-Path -Leaf (Split-Path -Parent $LiteralPath)) -eq 'memory') { throw 'simulated locked memory' }
  Microsoft.PowerShell.Management\\Copy-Item -LiteralPath $LiteralPath -Destination $Destination -Recurse:$Recurse -Force:$Force -ErrorAction Stop
 }
 & ''' + quote(ROOT / 'tools/backup.ps1') + ' -BotRoot ' + quote(bot) + ' -CcDataDir ' + quote(cc) + ' -DestinationRoot ' + quote(dest), encoding='utf-8')
