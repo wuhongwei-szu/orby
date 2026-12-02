@@ -1236,11 +1236,156 @@ index 0000000..4dd787f
 +		t.Fatal("plain text was rejected")
 +	}
 +}
+diff --git a/platform/weixin/client.go b/platform/weixin/client.go
+index 8b936f319332..a40e79af1c82 100644
+--- a/platform/weixin/client.go
++++ b/platform/weixin/client.go
+@@ -6,11 +6,9 @@
+ 	"crypto/rand"
+ 	"encoding/base64"
+ 	"encoding/json"
+-	"errors"
+ 	"fmt"
+ 	"io"
+ 	"log/slog"
+-	"net"
+ 	"net/http"
+ 	"strings"
+ 	"time"
+@@ -34,6 +32,7 @@
+ 	token      string
+ 	routeTag   string
+ 	httpClient *http.Client
++	pollClient *http.Client
+ }
+ 
+ func newAPIClient(baseURL, token, routeTag string, httpClient *http.Client) *apiClient {
+@@ -49,21 +48,7 @@
+ 		token:      strings.TrimSpace(token),
+ 		routeTag:   strings.TrimSpace(routeTag),
+ 		httpClient: httpClient,
+-	}
+-}
+-
+-func (c *apiClient) longPollClient(timeout time.Duration) *http.Client {
+-	if timeout <= 0 {
+-		timeout = defaultLongPollTimeout
+-	}
+-	tr := http.DefaultTransport
+-	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+-		cloned := t.Clone()
+-		tr = cloned
+-	}
+-	return &http.Client{
+-		Timeout:   timeout + 5*time.Second,
+-		Transport: tr,
++		pollClient: &http.Client{Transport: httpClient.Transport, CheckRedirect: httpClient.CheckRedirect, Jar: httpClient.Jar},
+ 	}
+ }
+ 
+@@ -78,6 +63,14 @@
+ 
+ func (c *apiClient) post(ctx context.Context, endpoint string, body []byte, timeout time.Duration, label string) ([]byte, error) {
+ 	url := c.baseURL + strings.TrimPrefix(endpoint, "/")
++	client := c.httpClient
++	if timeout > 0 {
++		// Keep the transport pool (and configured route) across polls. Only the deadline varies.
++		var cancel context.CancelFunc
++		ctx, cancel = context.WithTimeout(ctx, timeout+5*time.Second)
++		defer cancel()
++		client = c.pollClient
++	}
+ 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+ 	if err != nil {
+ 		return nil, fmt.Errorf("weixin: %s: new request: %w", label, err)
+@@ -93,12 +86,6 @@
+ 		req.Header.Set("SKRouteTag", c.routeTag)
+ 	}
+ 
+-	client := c.httpClient
+-	if timeout > 0 {
+-		// Dedicated client so long-poll does not inherit short Timeout from default client.
+-		client = c.longPollClient(timeout)
+-	}
+-
+ 	resp, err := client.Do(req)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("weixin: %s: %w", label, err)
+@@ -140,16 +127,6 @@
+ 	}
+ 	raw, err := c.post(ctx, "ilink/bot/getupdates", payload, timeout, "getUpdates")
+ 	if err != nil {
+-		if ctx.Err() != nil {
+-			return nil, ctx.Err()
+-		}
+-		if errors.Is(err, context.DeadlineExceeded) {
+-			return &getUpdatesResp{Ret: 0, Msgs: nil, GetUpdatesBuf: buf}, nil
+-		}
+-		var ne net.Error
+-		if errors.As(err, &ne) && ne.Timeout() {
+-			return &getUpdatesResp{Ret: 0, Msgs: nil, GetUpdatesBuf: buf}, nil
+-		}
+ 		return nil, err
+ 	}
+ 	var out getUpdatesResp
+@@ -157,6 +134,38 @@
+ 		return nil, fmt.Errorf("weixin: getUpdates json: %w", err)
+ 	}
+ 	return &out, nil
++}
++
++// notifyLifecycle registers this running client with the gateway independently of polling.
++func (c *apiClient) notifyLifecycle(ctx context.Context, started bool) error {
++	endpoint := "ilink/bot/msg/notifystop"
++	if started {
++		endpoint = "ilink/bot/msg/notifystart"
++	}
++	body, err := json.Marshal(map[string]any{"base_info": map[string]string{
++		"channel_version": channelVersion, "bot_agent": "cc-connect",
++	}})
++	if err != nil {
++		return err
++	}
++	raw, err := c.post(ctx, endpoint, body, 0, "notifyLifecycle")
++	if err != nil {
++		return err
++	}
++	var result struct {
++		Ret     *int `json:"ret"`
++		Errcode int  `json:"errcode"`
++	}
++	if err := json.Unmarshal(raw, &result); err != nil {
++		return err
++	}
++	if result.Ret == nil {
++		return fmt.Errorf("weixin: lifecycle response missing ret")
++	}
++	if *result.Ret != 0 || result.Errcode != 0 {
++		return fmt.Errorf("weixin: lifecycle ret=%d errcode=%d", *result.Ret, result.Errcode)
++	}
++	return nil
+ }
+ 
+ func (c *apiClient) sendMessage(ctx context.Context, msg *sendMessageReq) error {
 diff --git a/platform/weixin/weixin.go b/platform/weixin/weixin.go
-index 6186844..b010c86 100644
+index 618684440946..66d4140eeb35 100644
 --- a/platform/weixin/weixin.go
 +++ b/platform/weixin/weixin.go
-@@ -244,6 +244,16 @@ func pickInt(v any) int {
+@@ -78,9 +78,10 @@
+ 	// ready-for-publish signal that does not yet mean "messages can flow".
+ 	lifecycleHandler core.PlatformLifecycleHandler
+ 
+-	syncBufMu   sync.Mutex
+-	syncBuf     string
+-	syncBufPath string
++	syncBufMu    sync.Mutex
++	syncBuf      string
++	syncBufPath  string
++	savedSyncBuf string // last cursor durably saved to both local copies
+ 
+ 	dedupMu sync.Mutex
+ 	dedup   map[string]time.Time
+@@ -244,6 +245,16 @@
  
  func (p *Platform) Name() string              { return "weixin" }
  func (p *Platform) PlatformAccountID() string { return p.accountLabel }
@@ -1257,7 +1402,197 @@ index 6186844..b010c86 100644
  func (p *Platform) OwnsTimerRecipient(key string) bool {
  	const prefix = "weixin:dm:"
  	if !strings.HasPrefix(key, prefix) {
-@@ -460,16 +470,7 @@ func (p *Platform) pollLoop(ctx context.Context) {
+@@ -263,26 +274,64 @@
+ 	return false
+ }
+ 
++func usableSyncBuf(buf string) bool {
++	// The cursor is opaque text. A torn Windows write can retain the original
++	// length while replacing every byte with NUL.
++	return strings.TrimSpace(buf) != "" && utf8.ValidString(buf) && !strings.ContainsRune(buf, 0)
++}
++
+ func (p *Platform) loadSyncBuf() {
+ 	if p.syncBufPath == "" {
+ 		return
+ 	}
+-	b, err := os.ReadFile(p.syncBufPath)
+-	if err != nil {
+-		return
+-	}
+-	p.syncBuf = string(b)
++	primary, readErr := os.ReadFile(p.syncBufPath)
++	mirror, backupErr := os.ReadFile(p.syncBufPath + ".bak")
++	p.syncBuf, p.savedSyncBuf = "", ""
++	var repairPath string
++	switch {
++	case readErr == nil && usableSyncBuf(string(primary)):
++		p.syncBuf = string(primary)
++		if backupErr == nil && string(mirror) == p.syncBuf {
++			p.savedSyncBuf = p.syncBuf
++			return
++		}
++		repairPath = p.syncBufPath + ".bak"
++	case backupErr == nil && usableSyncBuf(string(mirror)):
++		p.syncBuf = string(mirror)
++		repairPath = p.syncBufPath
++		slog.Warn("weixin: recovered sync cursor from account backup", "account", p.accountLabel)
++	default:
++		if !os.IsNotExist(readErr) || !os.IsNotExist(backupErr) {
++			slog.Warn("weixin: unusable local sync cursor; starting with initial cursor", "account", p.accountLabel)
++		}
++		return
++	}
++	if err := core.AtomicWriteFile(repairPath, []byte(p.syncBuf), 0o600); err != nil {
++		slog.Warn("weixin: could not repair sync cursor file", "account", p.accountLabel, "error", err)
++	} else {
++		p.savedSyncBuf = p.syncBuf
++	}
+ }
+ 
+ // persistSyncBuf writes buf as the next get_updates cursor (caller must hold syncBufMu).
+ func (p *Platform) persistSyncBuf(buf string) {
++	if !usableSyncBuf(buf) {
++		slog.Warn("weixin: ignored unusable gateway sync cursor", "account", p.accountLabel)
++		return
++	}
+ 	p.syncBuf = buf
+-	if p.syncBufPath == "" {
+-		return
+-	}
+-	if err := os.WriteFile(p.syncBufPath, []byte(buf), 0o600); err != nil {
+-		slog.Warn("weixin: save sync buf failed", "path", p.syncBufPath, "error", err)
+-	}
++	if p.syncBufPath == "" || buf == p.savedSyncBuf {
++		return
++	}
++	for _, path := range []string{p.syncBufPath, p.syncBufPath + ".bak"} {
++		if err := core.AtomicWriteFile(path, []byte(buf), 0o600); err != nil {
++			slog.Warn("weixin: save sync cursor failed", "account", p.accountLabel, "error", err)
++			// Keep the in-memory progress. Retry the durable write next poll.
++			p.savedSyncBuf = ""
++			return
++		}
++	}
++	p.savedSyncBuf = buf
+ }
+ 
+ func (p *Platform) loadTokens() {
+@@ -382,12 +431,20 @@
+ 
+ func (p *Platform) Stop() error {
+ 	p.mu.Lock()
+-	if p.cancel != nil {
++	started := p.cancel != nil
++	if started {
+ 		p.cancel()
+ 		p.cancel = nil
+ 	}
+ 	p.stopping = true
+ 	p.mu.Unlock()
++	if started {
++		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++		defer cancel()
++		if err := p.api.notifyLifecycle(ctx, false); err != nil {
++			slog.Warn("weixin: stop notification failed", "account", p.accountLabel, "error", err)
++		}
++	}
+ 	return nil
+ }
+ 
+@@ -395,6 +452,9 @@
+ 	backoff := time.Second
+ 	const maxBackoff = 30 * time.Second
+ 	readyNotified := false
++	presenceRegistered := false
++	var retryPresenceAt time.Time
++	timeoutMs := p.longPollMS
+ 	for {
+ 		if ctx.Err() != nil {
+ 			return
+@@ -408,34 +468,59 @@
+ 			}
+ 		}
+ 
++		if !presenceRegistered && !time.Now().Before(retryPresenceAt) {
++			notifyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
++			err := p.api.notifyLifecycle(notifyCtx, true)
++			cancel()
++			if err == nil {
++				presenceRegistered = true
++				slog.Info("weixin: startup registered", "account", p.accountLabel)
++			} else if ctx.Err() == nil {
++				retryPresenceAt = time.Now().Add(maxBackoff)
++				slog.Warn("weixin: start notification failed", "account", p.accountLabel, "error", err)
++			}
++		}
+ 		p.syncBufMu.Lock()
+ 		buf := p.syncBuf
+ 		p.syncBufMu.Unlock()
+ 
+-		timeoutMs := p.longPollMS
+ 		resp, err := p.api.getUpdates(ctx, buf, timeoutMs)
++		expired := false
++		if err == nil && (resp.Ret != 0 || resp.Errcode != 0) {
++			expired = resp.Ret == sessionExpiredErrcode || resp.Errcode == sessionExpiredErrcode
++			err = fmt.Errorf("weixin: getUpdates ret=%d errcode=%d", resp.Ret, resp.Errcode)
++		}
+ 		if err != nil {
+ 			if ctx.Err() != nil {
+ 				return
+ 			}
+-			slog.Warn("weixin: getUpdates failed", "error", err, "backoff", backoff)
+-			time.Sleep(backoff)
+-			if backoff < maxBackoff {
+-				backoff *= 2
+-				if backoff > maxBackoff {
+-					backoff = maxBackoff
++			slog.Warn("weixin: getUpdates failed", "account", p.accountLabel, "error", err, "backoff", backoff)
++			if readyNotified {
++				p.mu.RLock()
++				handler := p.lifecycleHandler
++				p.mu.RUnlock()
++				readyNotified = false
++				presenceRegistered = false
++				if handler != nil {
++					handler.OnPlatformUnavailable(p, err)
+ 				}
+ 			}
++			if expired {
++				p.pauseSession(time.Hour)
++				continue
++			}
++			select {
++			case <-ctx.Done():
++				return
++			case <-time.After(backoff):
++			}
++			backoff = min(backoff*2, maxBackoff)
+ 			continue
+ 		}
+ 		backoff = time.Second
+ 
+-		if resp.Errcode == sessionExpiredErrcode {
+-			p.pauseSession(time.Hour)
+-			continue
+-		}
+-		if resp.Ret != 0 && resp.Errmsg != "" {
+-			slog.Warn("weixin: getUpdates ret", "ret", resp.Ret, "errcode", resp.Errcode, "errmsg", resp.Errmsg)
++		if resp.LongpollingTimeoutMs > 0 && resp.LongpollingTimeoutMs <= int((5*time.Minute)/time.Millisecond) {
++			timeoutMs = resp.LongpollingTimeoutMs
+ 		}
+ 
+ 		// First successful getUpdates round-trip: ilink has accepted our token
+@@ -449,7 +534,7 @@
+ 			handler := p.lifecycleHandler
+ 			p.mu.RUnlock()
+ 			if handler != nil {
+-				slog.Info("weixin: ilink ready-for-poll")
++				slog.Info("weixin: ilink ready-for-poll", "account", p.accountLabel, "messages", len(resp.Msgs))
+ 				handler.OnPlatformReady(p)
+ 			}
+ 		}
+@@ -460,16 +545,7 @@
  		if h == nil {
  			continue
  		}
@@ -1275,10 +1610,12 @@ index 6186844..b010c86 100644
  
  		if ctx.Err() == nil && resp.GetUpdatesBuf != "" {
  			p.syncBufMu.Lock()
-@@ -479,6 +480,40 @@ func (p *Platform) pollLoop(ctx context.Context) {
+@@ -477,6 +553,40 @@
+ 			p.syncBufMu.Unlock()
+ 		}
  	}
- }
- 
++}
++
 +func (p *Platform) dispatchUpdates(ctx context.Context, messages []weixinMessage, h core.MessageHandler) {
 +	if p.OrderedDirectInboxPeer() != "" {
 +		for i := range messages {
@@ -1311,12 +1648,10 @@ index 6186844..b010c86 100644
 +		}
 +	}
 +	return true
-+}
-+
+ }
+ 
  func (p *Platform) dispatchInbound(ctx context.Context, m *weixinMessage, h core.MessageHandler) {
- 	if m == nil {
- 		return
-@@ -556,6 +591,7 @@ func (p *Platform) dispatchInbound(ctx context.Context, m *weixinMessage, h core
+@@ -556,6 +666,7 @@
  		UserName:          shortWeixinUser(from),
  		Content:           body,
  		SourceUserContent: sourceUserContent,
@@ -1324,3 +1659,163 @@ index 6186844..b010c86 100644
  		Images:            images,
  		Files:             files,
  		Audio:             audio,
+diff --git a/platform/weixin/poll_recovery_test.go b/platform/weixin/poll_recovery_test.go
+new file mode 100644
+index 000000000000..445e4f744dd9
+--- /dev/null
++++ b/platform/weixin/poll_recovery_test.go
+@@ -0,0 +1,154 @@
++package weixin
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/chenhg5/cc-connect/core"
++)
++
++func TestSyncCursorSurvivesTornWrites(t *testing.T) {
++	broken := strings.Repeat("\x00", 104)
++	const valid = "opaque/+cursor=1"
++	for _, tc := range []struct{ name, primary, backup, want string }{
++		{"new account", "", "", ""},
++		{"old installation seeds backup", valid, "", valid},
++		{"null primary recovers from backup", broken, valid, valid},
++		{"null primary without backup starts fresh", broken, "", ""},
++		{"both copies damaged", broken, broken, ""},
++		{"partially nulled cursor", valid[:5] + broken[5:], valid, valid},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			path := filepath.Join(t.TempDir(), "get_updates.buf")
++			for name, value := range map[string]string{path: tc.primary, path + ".bak": tc.backup} {
++				if value != "" {
++					if err := os.WriteFile(name, []byte(value), 0o600); err != nil {
++						t.Fatal(err)
++					}
++				}
++			}
++			p := &Platform{syncBufPath: path}
++			p.loadSyncBuf()
++			if p.syncBuf != tc.want {
++				t.Fatal("wrong cursor selected on startup")
++			}
++			if tc.want != "" {
++				for _, name := range []string{path, path + ".bak"} {
++					got, err := os.ReadFile(name)
++					if err != nil || string(got) != tc.want {
++						t.Fatal("valid local copy was not restored")
++					}
++				}
++			}
++			p.persistSyncBuf("new-valid-cursor")
++			p.persistSyncBuf(broken)
++			p.loadSyncBuf()
++			if p.syncBuf != "new-valid-cursor" {
++				t.Fatal("invalid update displaced valid progress")
++			}
++		})
++	}
++}
++
++func TestUnchangedSyncCursorDoesNotRewriteFiles(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "get_updates.buf")
++	p := &Platform{syncBufPath: path}
++	p.persistSyncBuf("stable")
++	stamp := time.Unix(1_700_000_000, 0)
++	for _, name := range []string{path, path + ".bak"} {
++		if err := os.Chtimes(name, stamp, stamp); err != nil {
++			t.Fatal(err)
++		}
++	}
++	p.persistSyncBuf("stable")
++	for _, name := range []string{path, path + ".bak"} {
++		info, err := os.Stat(name)
++		if err != nil || !info.ModTime().Equal(stamp) {
++			t.Fatal("idle poll rewrote durable cursor")
++		}
++	}
++}
++
++func TestLongPollReusesTransport(t *testing.T) {
++	var opened atomic.Int32
++	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		fmt.Fprint(w, `{"ret":0,"msgs":[]}`)
++	}))
++	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
++		if state == http.StateNew {
++			opened.Add(1)
++		}
++	}
++	server.Start()
++	defer server.Close()
++	api := newAPIClient(server.URL, "test", "", server.Client())
++	for i := 0; i < 12; i++ {
++		if _, err := api.getUpdates(context.Background(), "cursor", 100); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if opened.Load() != 1 {
++		t.Fatalf("twelve sequential polls opened %d connections", opened.Load())
++	}
++}
++
++func TestPollDoesNotReportBusinessErrorAsReady(t *testing.T) {
++	for _, body := range []string{`{"ret":-2}`, `{"ret":0,"errcode":123}`, `{"ret":-14}`, `{"ret":0,"errcode":-14}`} {
++		t.Run(body, func(t *testing.T) {
++			var polls atomic.Int32
++			var started atomic.Int32
++			var stopped atomic.Int32
++			firstPoll := make(chan struct{})
++			var once sync.Once
++			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				switch r.URL.Path {
++				case "/ilink/bot/msg/notifystart":
++					started.Add(1)
++				case "/ilink/bot/msg/notifystop":
++					stopped.Add(1)
++				case "/ilink/bot/getupdates":
++					polls.Add(1)
++					once.Do(func() { close(firstPoll) })
++					fmt.Fprint(w, body)
++					return
++				default:
++					t.Errorf("unexpected endpoint %s", r.URL.Path)
++				}
++				fmt.Fprint(w, `{"ret":0}`)
++			}))
++			defer server.Close()
++			p := &Platform{api: newAPIClient(server.URL, "test", "", server.Client()), accountLabel: "fixture"}
++			events := newTestLifecycleHandler()
++			p.SetLifecycleHandler(events)
++			if err := p.Start(func(core.Platform, *core.Message) {}); err != nil {
++				t.Fatal(err)
++			}
++			select {
++			case <-firstPoll:
++			case <-time.After(3 * time.Second):
++				t.Fatal("missing first poll")
++			}
++			select {
++			case <-events.readyCh:
++				t.Error("gateway rejection reported as ready")
++			case <-time.After(100 * time.Millisecond):
++			}
++			if err := p.Stop(); err != nil {
++				t.Fatal(err)
++			}
++			if polls.Load() != 1 || started.Load() != 1 || stopped.Load() != 1 {
++				t.Fatalf("polls=%d starts=%d stops=%d", polls.Load(), started.Load(), stopped.Load())
++			}
++		})
++	}
++}

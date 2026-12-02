@@ -78,10 +78,36 @@ powershell -ExecutionPolicy Bypass -File tools\setup_tasks.ps1 -BotRoot C:\ai-co
 The watchdog runs every 5 minutes; the launcher itself skips when cc-connect
 is already running. Backup runs daily at 04:17: Monday–Saturday produces a
 light `cc-weixin-daily-*.zip` (memory/tools/config/sessions + sticker metadata),
-and Sunday produces a full `cc-weixin-full-*.zip` (also assets images and the
-cc-connect binary). Daily backups are kept 14 days, full backups 28 days, and
-old legacy `cc-weixin-backup-*.zip` files keep the newest plus 7 days. Use
-`backup.ps1 -Full` for a manual full backup.
+and Sunday produces a full `cc-weixin-full-*.zip` with assets, the bridge
+binary and maintenance sources. The default per destination is up to seven
+light archives and one full archive. Older `cc-weixin-backup-*.zip` files
+share the full-archive limit. A full backup is rotated only after its
+replacement passes a content comparison against the staged files.
+
+Use `backup.ps1 -Full` for a manual full backup. `-DailyKeepCount` and
+`-FullKeepCount` set the caps. The existing age limits still apply.
+`-NoPrune` explicitly preserves earlier archives. Keep versioned source
+and release manifests in Git. Use a temporary rollback executable during
+an upgrade and retire it once the new deployment and its full archive are
+verified. The backup tool omits retired `cc-connect.before.exe` and
+`cc-connect.previous.exe` files from the maintenance tree.
+
+### Maintained WeChat receiver
+
+The existing `deploy/cc-connect-weixin-chat-burst.patch` contains the
+receiver changes and their Go regression tests. Apply it once to the
+maintained cc-connect v1.5.0 source with material intake and silent idle
+reset in place. Starting from that base, run `git apply --ignore-space-change --check <patch>`,
+then `git apply --ignore-space-change <patch>` and `go test ./platform/weixin`.
+Use the resulting bridge binary for deployment. The application configuration
+is shared with the stock npm setup.
+
+Each account has its own opaque `get_updates.buf` and one overwritten
+`.bak` mirror. A NUL-damaged primary is restored from the mirror. With
+both copies unusable the receiver requests an initial cursor, preserving
+the account binding. It reuses the HTTP transport and retries gateway
+errors with backoff. Either `ret` or `errcode` can indicate a rejected
+poll. See [Tencent's WeChat protocol](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md).
 
 ## 7. Verify
 

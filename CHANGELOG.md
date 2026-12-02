@@ -1,3 +1,8 @@
+## Unreleased
+
+- Recover a damaged WeChat poll cursor from the same account's mirror or start with the protocol's empty cursor. The maintained bridge syncs the file before replacing it, reuses its HTTP connection pool, and reports gateway rejections with backoff.
+- Verify archive contents before rotating backups. The default retention is seven light archives and one full archive per destination. Full archives carry the running bridge and release sources. Retired rollback executables stay out of new archives.
+
 ## v0.3.1 — 2026-11-14
 
 - Deliver reminders due for the same recipient and minute together. Track each item against the platform response and recover confirmed unsent batches within the delivery window.
