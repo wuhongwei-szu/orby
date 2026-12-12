@@ -2,10 +2,29 @@
 
 当前稳定版：[v0.3.1](https://github.com/wuhongwei-szu/orby/releases/tag/v0.3.1) · [更新日志](CHANGELOG.md)
 
-一个可自托管的微信 AI 陪伴机器人：**两个微信 bot、共享人格与长期记忆、自然多气泡、表情包、一次性提醒、上下文关怀**。
+一个在 Windows 上自托管的微信 AI 助手。两个账号可以使用同一套人格和工具，各自保留会话、偏好与提醒。消息由 cc-connect 桥接，Codex CLI 在本地调用 Python 和 PowerShell 工具。
 
-项目由 cc-connect 1.5.x 桥接微信，Codex CLI 作为本地 agent，模型可配置（示例部署使用 `gpt-6.1-sol`，reasoning `low`）。
-仓库只包含通用代码、模板和文档；**不包含任何 token、openid、API key、聊天记忆或私人配置**。
+[快速开始](#快速开始) · [离线验证](#离线验证) · [架构](docs/ARCHITECTURE.md) · [部署](docs/DEPLOYMENT.md) · [数据与隐私](docs/PRIVACY.md)
+
+## 三个能在本地复查的问题
+
+| 场景 | 处理方式 | 回归用例 |
+| --- | --- | --- |
+| 刚更正的偏好会被旧记录覆盖吗？ | 按联系人、来源和版本管理记忆，保留更正与撤回，检索时核对会话归属。 | [会话隔离与更正](tests/test_conversation.py) |
+| 同一分钟有两条提醒，失败后会重复发吗？ | 按收件人与分钟合并，分别记下各项的回执。仅在确定尚未送达时补发。 | [提醒调度](tests/test_reminder_dispatch.py) |
+| 历史里有模型回复，用户真的收到了吗？ | 分开记录生成、平台返回和归档状态，保留送达未核实的片段。 | [消息发送](tests/test_delivery.py) · [归档](tests/test_capture_review.py) |
+
+## 离线验证
+
+在 Windows 上准备 Python 3.11，进入本仓库根目录，运行与 [CI](.github/workflows/ci.yml) 相同的核心检查。测试使用临时文件和模拟响应，无需绑定微信账号或填写真实密钥。
+
+```powershell
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests
+python scripts/secret_scan.py
+```
+
+部署时请单独准备私有配置、素材和密钥。原音附件接收、共享记忆等能力需要配套的桥接层改动。各组件对应的公开源码与补丁见[版本核对](docs/source-reconciliation.md)和[语音验收记录](docs/REFACTOR_PLAN.md)。
 
 ## 特性
 
@@ -105,9 +124,10 @@ work_dir/
 
 2. **创建工作目录并克隆仓库**
 
-   ```bash
-   mkdir C:\ai-companion
+   ```powershell
    git clone https://github.com/wuhongwei-szu/orby.git C:\ai-companion
+   Set-Location -LiteralPath C:\ai-companion
+   python -m pip install -r requirements.txt
    ```
 
 3. **配置两个微信 ilink bot**
@@ -142,15 +162,14 @@ work_dir/
 
 7. **启动 cc-connect**
 
-   - 如果 `codex` 已在 PATH，直接运行 `cc-connect --config "%USERPROFILE%\.cc-connect\config.toml"`。
+   - 如果 `codex` 已在 PATH，在 PowerShell 运行 `cc-connect --config "$env:USERPROFILE\.cc-connect\config.toml"`。
    - 如果使用 Windows MSIX 桌面版，编译 `deploy/codex_wrapper.c` 到 `bin\codex.exe`，
      用 `deploy/start_cc.example.bat` 模板设置 `CC_CODEX_REAL` 与 PATH。
    - 详细步骤见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 
-8. **安装依赖及看门狗与备份任务（可选）**
+8. **安装看门狗与备份任务（可选）**
 
    ```powershell
-   python -m pip install -r requirements.txt
    powershell -ExecutionPolicy Bypass -File tools\setup_tasks.ps1 -BotRoot C:\ai-companion
    ```
 
@@ -313,13 +332,12 @@ powershell -ExecutionPolicy Bypass -File scripts\sync_to_github.ps1 `
   可能是节流，不要重试；等对方再发一条消息或稍后再试。
 - **图片太大** — 图库导入会跳过 >2MB 的图；用 `sticker_admin.py scan` 重新校验。
 
-## License
-
-MIT — see [LICENSE](LICENSE). Attribution and design references: [NOTICE.md](NOTICE.md).
-
-
-The local quota regression is tracked in [upstream issue #1742](https://github.com/chenhg5/cc-connect/issues/1742). A generated response in history is not proof of delivery. API content rejection, local quota failure, and accepted-but-not-visible gateway delivery are separate outcomes.
+有关本地发送额度的复现见[上游问题 #1742](https://github.com/chenhg5/cc-connect/issues/1742)。排查时分别核对模型返回、发送额度和平台回执。
 
 ## 本轮体检与能力边界
 
-体检与修复见 [docs/REFACTOR_PLAN.md](docs/REFACTOR_PLAN.md)。开源依赖、借鉴方案及尚未接入的部分见 [docs/OPEN_SOURCE_INTEGRATIONS.md](docs/OPEN_SOURCE_INTEGRATIONS.md)。共享记忆的引擎侧接入依赖维护版 cc-connect；仅安装官方 npm 包不能复现全部定制能力，见 [源码核对](docs/source-reconciliation.md)。
+[维护版验收与回退](docs/REFACTOR_PLAN.md) · [开源组件与接入范围](docs/OPEN_SOURCE_INTEGRATIONS.md) · [源码核对](docs/source-reconciliation.md)
+
+## License
+
+MIT — see [LICENSE](LICENSE). Attribution and design references: [NOTICE.md](NOTICE.md).
