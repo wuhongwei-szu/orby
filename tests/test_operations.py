@@ -1,5 +1,4 @@
 import contextlib
-import datetime
 import hashlib
 import importlib.util
 import io
@@ -312,6 +311,15 @@ function Copy-Item {
             self.assertEqual(list(dest.glob('pending-*')), [])
 
     def test_archive_with_different_bytes_preserves_previous_full(self):
+        self._reject_bad_archive('corrupt', 'Backup content mismatch')
+
+    def test_duplicate_backup_member_is_rejected_before_pruning(self):
+        self._reject_bad_archive('duplicate', 'Duplicate backup entry')
+
+    def test_unexpected_backup_member_is_rejected_before_pruning(self):
+        self._reject_bad_archive('extra', 'Unexpected backup entries')
+
+    def _reject_bad_archive(self, fault, message):
         with temp_directory() as temp:
             root = Path(temp)
             bot, cc, dest = root / 'bot', root / 'cc', root / 'backups'
@@ -323,21 +331,30 @@ function Copy-Item {
                 archive.writestr('restore.txt', b'previous verified backup')
             script = root / 'run.ps1'
             script.write_text(r'''
-param($Backup, $Bot, $Cc, $Destination)
+param($Backup, $Bot, $Cc, $Destination, $Fault)
 function Get-AppxPackage {}
 function Compress-Archive {
     param($Path, $DestinationPath, $ErrorAction)
     Microsoft.PowerShell.Archive\Compress-Archive @PSBoundParameters
-    $stagedConfig = Join-Path (Split-Path -Parent $Path) 'cc-connect/config.toml'
-    [IO.File]::WriteAllBytes($stagedConfig, [byte[]](53,54,55,56))
+    if ($Fault -eq 'corrupt') {
+        $stagedConfig = Join-Path (Split-Path -Parent $Path) 'cc-connect/config.toml'
+        [IO.File]::WriteAllBytes($stagedConfig, [byte[]](53,54,55,56))
+        return
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::Open($DestinationPath, [IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $name = if ($Fault -eq 'duplicate') { 'cc-connect/config.toml' } else { 'extra.txt' }
+        $null = $archive.CreateEntry($name)
+    } finally { $archive.Dispose() }
 }
 & $Backup -Full -BotRoot $Bot -CcDataDir $Cc -DestinationRoot $Destination
 ''', encoding='utf-8')
             result = subprocess.run([POWERSHELL, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-                                     str(script), str(ROOT / 'tools/backup.ps1'), str(bot), str(cc), str(dest)],
+                                     str(script), str(ROOT / 'tools/backup.ps1'), str(bot), str(cc), str(dest), fault],
                                     capture_output=True, text=True, env=dict(os.environ, APPDATA=str(root / 'appdata')))
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('Backup content mismatch', result.stderr)
+            self.assertIn(message, result.stderr)
             self.assertEqual(list(dest.glob('cc-weixin-full-*.zip')), [old])
             self.assertFalse(list(dest.glob('stage-*')) or list(dest.glob('pending-*')))
 

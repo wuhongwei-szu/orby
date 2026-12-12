@@ -12,7 +12,6 @@ import os
 import re
 import secrets
 import sys
-import tempfile
 
 import local_state
 
@@ -167,18 +166,7 @@ def locked(path):
 
 def save_state(path, state):
     validate_state(state)
-    parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, exist_ok=True)
-    fd, temp = tempfile.mkstemp(prefix=".capture-v2-", suffix=".tmp", dir=parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(state, handle, ensure_ascii=False, sort_keys=True)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, path)
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
+    local_state.write_json_atomic(path, state, sort_keys=True, indent=None)
 
 
 def timestamp(value):

@@ -181,9 +181,8 @@ try {
 
     # Startup shortcut.
     $startup = [Environment]::GetFolderPath("Startup")
-    $lnk = Join-Path $startup "cc-connect-weixin.lnk"
-    if (Test-Path -LiteralPath $lnk) {
-        Copy-Item -LiteralPath $lnk -Destination (Join-Path $stage "cc-connect-weixin.lnk") -Force
+    if (-not [string]::IsNullOrWhiteSpace($startup)) {
+        Copy-Safe (Join-Path $startup "cc-connect-weixin.lnk") $stage
     }
 
     $zip = Join-Path $DestinationRoot ("cc-weixin-" + $mode + "-" + $stamp + ".zip")
@@ -195,7 +194,10 @@ try {
     try {
         $entries = @{}
         foreach ($entry in $archive.Entries) {
-            $entries[$entry.FullName.Replace('\', '/')] = $entry
+            $entryName = $entry.FullName.Replace('\', '/')
+            if ($entryName.EndsWith('/')) { continue }
+            if ($entries.ContainsKey($entryName)) { throw "Duplicate backup entry: $entryName" }
+            $entries[$entryName] = $entry
         }
         foreach ($file in (Get-ChildItem -LiteralPath $stage -Recurse -Force -File)) {
             $relative = $file.FullName.Substring($stage.Length + 1).Replace('\', '/')
@@ -211,7 +213,9 @@ try {
                     throw "Backup content mismatch: $relative"
                 }
             } finally { $stream.Dispose() }
+            $entries.Remove($relative)
         }
+        if ($entries.Count) { throw "Unexpected backup entries: $($entries.Count)" }
     } finally { $sha.Dispose(); $archive.Dispose() }
     Move-Item -LiteralPath $pendingZip -Destination $zip -ErrorAction Stop
     function Prune-Archives([string]$kind, [int]$days, [int]$count) {

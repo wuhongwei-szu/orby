@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import tempfile
 import threading
 
 
@@ -15,6 +16,7 @@ class StateBusy(StateError):
 
 _held = threading.local()
 _thread_lock = threading.RLock()
+_publish_lock = threading.Lock()
 
 
 @contextlib.contextmanager
@@ -72,3 +74,27 @@ def read_json(path, absent):
         return absent
     except (OSError, ValueError) as exc:
         raise StateError('cannot read local state; preserve it for inspection') from exc
+
+
+def write_json_atomic(path, data, *, indent=2, sort_keys=False):
+    """Publish one complete snapshot. Callers own any read-modify-write lock."""
+    target = os.path.abspath(path)
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    # A PID alone is shared by all threads. Each writer needs an independent
+    # sibling file, even when updating unrelated snapshots in the same process.
+    pending = tempfile.NamedTemporaryFile(
+        mode='w', encoding='utf-8', dir=parent, prefix='.state-', suffix='.tmp', delete=False,
+    )
+    try:
+        with pending:
+            json.dump(data, pending, ensure_ascii=False, indent=indent, sort_keys=sort_keys)
+            pending.flush()
+            os.fsync(pending.fileno())
+        # Windows may refuse simultaneous replacements of one destination.
+        # Only serialize publication. Encoding and disk sync remain independent.
+        with _publish_lock:
+            os.replace(pending.name, target)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(pending.name)

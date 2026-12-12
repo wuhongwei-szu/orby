@@ -32,6 +32,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import local_state
 
 try:
     import common as c
@@ -265,12 +266,7 @@ def _write_cache(report):
         "error": platform.get("error", ""),
     }
     try:
-        CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        if c is not None and hasattr(c, "save_json_atomic"):
-            c.save_json_atomic(str(CACHE_PATH), payload)
-        else:
-            CACHE_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
-                                  encoding="utf-8")
+        local_state.write_json_atomic(CACHE_PATH, payload)
     except Exception as exc:
         print(f"[usage] cache write failed: {exc}", file=sys.stderr)
 

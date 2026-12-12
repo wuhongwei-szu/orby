@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Use one JSON writer for local state, including concurrent writes and failed saves. Preserve capture sorting and existing delivery locks.
+- Support Windows accounts without a Startup directory. Reject duplicate or unexpected backup files before rotating earlier archives.
+
 - Recover a damaged WeChat poll cursor from the same account's mirror or start with the protocol's empty cursor. The maintained bridge syncs the file before replacing it, reuses its HTTP connection pool, and reports gateway rejections with backoff.
 - Verify archive contents before rotating backups. The default retention is seven light archives and one full archive per destination. Full archives carry the running bridge and release sources. The version record identifies that binary by SHA-256 and its matching release manifest. Retired rollback executables stay out of new archives.
 

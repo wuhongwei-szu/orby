@@ -77,6 +77,20 @@ transport and receipts. Damaged quota state blocks sending and preserves the
 original file. The proactive budget is per recipient per local calendar day,
 with the minimum gap retained across midnight; it is not a rolling 24-hour quota.
 
+## Local state and backups
+
+The reminder, quota, sticker, capture, session reset and usage-cache writers
+share `tools/local_state.py` for JSON publication. Each write uses a unique
+file in the target directory. The writer flushes and syncs that file before
+replacement and removes it on failure. The capture format keeps its existing
+sorted keys. Operations that read a counter and write a new value must keep
+their existing lock around both steps.
+
+The backup process accepts an absent Windows Startup folder. Before rotating
+older backups it checks that staged files and ZIP members correspond exactly,
+including matching bytes. A duplicate or additional file invalidates the new
+archive and leaves previous recovery points in place.
+
 ## Sessions
 
 cc-connect stores its session file under `%USERPROFILE%\.cc-connect\sessions\`.

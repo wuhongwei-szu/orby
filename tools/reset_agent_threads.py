@@ -44,12 +44,7 @@ def main():
     if not changed:
         print("NO_ACTIVE_AGENT_THREADS")
         return 0
-    tmp = c.SESSION_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, c.SESSION_FILE)
+    c.save_json_atomic(c.SESSION_FILE, data)
     print(f"RESET_OK backup={backup}")
     for sid, name, aid in changed:
         print(f"  {sid} ({name}) cleared agent {aid}...")

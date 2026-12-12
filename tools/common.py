@@ -247,14 +247,8 @@ def load_json(path, default=None):
 
 
 def save_json_atomic(path, data):
-    """Write JSON via a temp file + os.replace so a crash cannot truncate it."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    """Keep the public helper used by reminder, budget and sticker tools."""
+    local_state.write_json_atomic(path, data)
 
 
 def session_peer(session):
