@@ -10,7 +10,7 @@
 
 旧消息会把刚撤回的偏好写回来吗？提醒超时后又收到两张回执，用户会收到两条吗？我把这两个问题做成了[可独立运行的检查工具](skills/README.md#中文说明)，用合成数据就能试。
 
-[Try the interactive demo](https://wuhongwei-szu.github.io/wuhongwei-szu/orby-checks/) · [Install both skills](skills/README.md) · [Download ZIPs](https://github.com/wuhongwei-szu/orby/releases/tag/chat-checks-v1.0.0)
+[Try the interactive demo](https://wuhongwei-szu.github.io/wuhongwei-szu/orby-checks/) · [Use free on Agensi](https://www.agensi.io/skills/orby-chat-memory-and-reminder-checks) · [Install locally](skills/README.md) · [Download ZIPs](https://github.com/wuhongwei-szu/orby/releases/tag/chat-checks-v1.0.0)
 
 ## 先试一下，旧消息会把新偏好改回去吗？
 

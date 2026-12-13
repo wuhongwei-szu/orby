@@ -2,9 +2,15 @@
 
 A user clears a preference, then an old update arrives. A reminder times out, then two receipts appear. **What can you actually prove from the trace?**
 
-[Try both incidents in your browser](https://wuhongwei-szu.github.io/wuhongwei-szu/orby-checks/) · [Download the ZIPs](https://github.com/wuhongwei-szu/orby/releases/tag/chat-checks-v1.0.0) · [中文说明](#中文说明)
+[Try both incidents in your browser](https://wuhongwei-szu.github.io/wuhongwei-szu/orby-checks/) · [Use free on Agensi](https://www.agensi.io/skills/orby-chat-memory-and-reminder-checks) · [Download the ZIPs](https://github.com/wuhongwei-szu/orby/releases/tag/chat-checks-v1.0.0) · [中文说明](#中文说明)
+
+[![Orby Chat Checks — a late update restores a cleared preference. Watch the two checks in 43 seconds.](https://wuhongwei-szu.github.io/wuhongwei-szu/orby-checks/preview.png)](https://wuhongwei-szu.github.io/wuhongwei-szu/orby-checks/#watch)
 
 These two offline Agent Skills came out of building a self-hosted WeChat assistant. Each works independently with Python 3.11+ and its standard library. You can use them with your own bot without installing Orby or connecting an account.
+
+[Watch the 43-second walkthrough](https://wuhongwei-szu.github.io/wuhongwei-szu/orby-checks/#watch) · [Creator profile and total uses](https://www.agensi.io/creators/hongwei-wu)
+
+Agensi counts [uses by other people through their agents](https://www.agensi.io/docs/creator-dashboard). The profile totals cover all of my listings. A person can use a skill more than once.
 
 ## Try a check
 
@@ -54,6 +60,8 @@ python -I -B skills/reminder-retry-check/scripts/retry_check.py check reminders.
 For `check`, exit 0 means the observed cases passed, 1 means a finding, 2 means invalid input and 3 means incomplete evidence. When a finding and a gap coexist, the report shows both and exits 1. Demo and export commands return 0 when they run successfully.
 
 ## 中文说明
+
+[看中文字幕演示](https://wuhongwei-szu.github.io/wuhongwei-szu/orby-checks/?lang=zh#watch) · [在 Agensi 免费使用](https://www.agensi.io/skills/orby-chat-memory-and-reminder-checks) · [创作者主页与累计使用次数](https://www.agensi.io/creators/hongwei-wu)
 
 [打开交互演示](https://wuhongwei-szu.github.io/wuhongwei-szu/orby-checks/?lang=zh) 看旧偏好怎样重新出现，或者切到提醒页，区分重复回调和真正的第二次发送尝试。页面使用合成样例，直接在浏览器里切换对照，不用上传聊天记录。
 
