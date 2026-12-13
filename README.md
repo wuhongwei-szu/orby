@@ -6,6 +6,12 @@
 
 [快速开始](#快速开始) · [离线验证](#离线验证) · [架构](docs/ARCHITECTURE.md) · [部署](docs/DEPLOYMENT.md) · [数据与隐私](docs/PRIVACY.md)
 
+## 可单独使用的 Agent 技能 · Chat checks
+
+旧消息会把刚撤回的偏好写回来吗？提醒超时后又收到两张回执，用户会收到两条吗？我把这两个问题做成了[可独立运行的检查工具](skills/README.md#中文说明)，用合成数据就能试。
+
+[Try the interactive demo](https://wuhongwei-szu.github.io/wuhongwei-szu/orby-checks/) · [Install both skills](skills/README.md) · [Download ZIPs](https://github.com/wuhongwei-szu/orby/releases/tag/chat-checks-v1.0.0)
+
 ## 先试一下，旧消息会把新偏好改回去吗？
 
 在仓库根目录运行 `python -X utf8 -B scripts/replay_memory.py`。仅需标准库，程序用临时数据库处理六条合成消息，退出时删除临时数据。无需登录微信、配置模型或接入桥接服务。

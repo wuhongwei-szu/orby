@@ -1,0 +1,4 @@
+interface:
+  display_name: "Chat Memory Check"
+  short_description: "Replay corrections, withdrawals and account mix-ups"
+  default_prompt: "Use $chat-memory-check to test which preferences survive late messages across two accounts."

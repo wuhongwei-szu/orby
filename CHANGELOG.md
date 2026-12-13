@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Publish two standalone Agent Skills for chat memory and reminder retries. Both include synthetic examples and offline JSON checks. The [skill release](https://github.com/wuhongwei-szu/orby/releases/tag/chat-checks-v1.0.0) is versioned separately from the Windows assistant.
+
 - Use one JSON writer for local state, including concurrent writes and failed saves. Preserve capture sorting and existing delivery locks.
 - Support Windows accounts without a Startup directory. Reject duplicate or unexpected backup files before rotating earlier archives.
 

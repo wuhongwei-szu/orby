@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reminder Retry Check"
+  short_description: "Check reminders for risky retries and repeated receipts"
+  default_prompt: "Use $reminder-retry-check to review this redacted reminder trace without sending any messages."
